@@ -6,8 +6,8 @@
 
 ## Thông tin cá nhân
 
-- **Họ tên**: [Họ và Tên đầy đủ]
-- **MSSV**: [Mã số sinh viên]
+- **Họ tên**: [Nguyễn Thái Dương]
+- **MSSV**: [2A202600547]
 - **Vai trò trong nhóm**: [Ví dụ: Multi-Judge Engine Developer, SDG Lead, DevOps/Analyst]
 - **Thời gian đóng góp**: ~X giờ
 
@@ -20,7 +20,7 @@
 
 ### Git Commits của tôi:
 ```
-git log --author="[Tên]" --oneline
+git log --author="[duongnt]" --oneline
 ```
 *(Copy output vào đây)*
 
