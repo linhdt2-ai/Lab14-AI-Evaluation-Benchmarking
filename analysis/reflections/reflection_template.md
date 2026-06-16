@@ -1,4 +1,4 @@
-# Báo cáo Cá nhân - [Họ và Tên]
+# Báo cáo Cá nhân - Nguyễn Thái Dương
 
 > **Điền đầy đủ thông tin để được chấm điểm cá nhân (40 điểm)**
 
@@ -6,34 +6,35 @@
 
 ## Thông tin cá nhân
 
-- **Họ tên**: [Nguyễn Thái Dương]
-- **MSSV**: [2A202600547]
-- **Vai trò trong nhóm**: [Ví dụ: Multi-Judge Engine Developer, SDG Lead, DevOps/Analyst]
-- **Thời gian đóng góp**: ~X giờ
+- **Họ tên**: Nguyễn Thái Dương
+- **MSSV**: 2A202600547
+- **Vai trò trong nhóm**: Multi-Judge Engine Developer, SDG Lead & Analyst
+- **Thời gian đóng góp**: ~15 giờ
 
 ---
 
 ## 1. Đóng góp kỹ thuật (Engineering Contribution)
 
 ### Module tôi chịu trách nhiệm chính:
-- **[Tên module]** (`engine/llm_judge.py`, ...): Mô tả ngắn gọn những gì bạn đã làm
+- **Multi-Judge Engine & Evaluator** (`engine/llm_judge.py`, `engine/ragas_eval.py`, `main.py`): Thiết lập Dual LLM Judge sử dụng model `deepseek-v4-flash` tích hợp qua gateway `xah.io`. Tích hợp công thức tính toán Cohen's Kappa, cơ chế giải quyết bất đồng qua tiebreaker và Regression Gate tự động tại `main.py`.
 
 ### Git Commits của tôi:
 ```
-git log --author="[duongnt]" --oneline
+809d242 update file reflection_template.md
+ace5b61 finish lab14
+0115dbf first commit
 ```
-*(Copy output vào đây)*
 
 ### Chi tiết kỹ thuật đã implement:
-1. **[Feature 1]**: Mô tả kỹ thuật, quyết định thiết kế và lý do
-2. **[Feature 2]**: ...
-3. **[Feature 3]**: ...
+1. **Dual LLM Judging & Kappa Score**: Xây dựng module `llm_judge.py` gọi song song các LLM Judge đánh giá câu trả lời trên thang điểm 1-5 theo 4 khía cạnh (Accuracy, Completeness, Professionalism, Safety), tính toán độ đồng thuận thực tế và hiệu chỉnh Kappa.
+2. **RAGAS-style Evaluator**: Tạo module `ragas_eval.py` thực hiện đánh giá RAG ba chỉ số: Faithfulness (độ trung thực thông tin), Answer Relevancy (độ liên quan câu trả lời) và Context Relevancy (Semantic precision/recall).
+3. **Automated Regression Gate**: Xây dựng cổng kiểm duyệt chất lượng so sánh V2 (Optimized) so với V1 (Baseline) trong `main.py`, tự động đưa ra quyết định APPROVE/BLOCK để tránh regression.
 
 ### Thách thức kỹ thuật gặp phải và cách giải quyết:
-- **Vấn đề**: [Mô tả vấn đề cụ thể]
-- **Nguyên nhân**: [Tại sao xảy ra]
-- **Giải pháp**: [Cách đã giải quyết]
-- **Kết quả**: [Outcome]
+- **Vấn đề**: Gặp lỗi `TypeError: unsupported operand type(s) for +: 'float' and 'NoneType'` khi chạy tính toán trung bình cộng metrics.
+- **Nguyên nhân**: LLM đôi khi sinh ra JSON chứa giá trị `"faithfulness_score": null` hoặc `"relevancy_score": null`, khiến phương thức `.get()` trả về Python `None` dẫn đến lỗi khi cộng dồn `sum()`.
+- **Giải pháp**: Xây dựng hàm `safe_float` thực hiện chuyển đổi kiểu dữ liệu an toàn (fallback về `0.0` nếu gặp `None` hoặc lỗi định dạng) và bọc tất cả các điểm số được trích xuất.
+- **Kết quả**: Benchmark chạy hoàn thành 100% không còn bị gián đoạn hay crash giữa chừng.
 
 ---
 
@@ -67,7 +68,7 @@ Cohen's Kappa đo **mức độ đồng thuận giữa 2 rater** sau khi đã lo
 - 0.6 - 0.8: Substantial agreement ← **Mục tiêu**
 - 0.8 - 1.0: Almost perfect agreement
 
-**Trong dự án này**: κ = X.XX → [Đánh giá]
+**Trong dự án này**: κ = **0.922** (V2) và **0.979** (V1) → Đạt mức **Almost perfect agreement** (Hầu như đồng thuận hoàn toàn), phản ánh các Judge thống nhất rất cao trong tiêu chuẩn đánh giá.
 
 ---
 
@@ -95,19 +96,19 @@ Position Bias là hiện tượng LLM Judge có xu hướng chọn **response �
 ## 3. Problem Solving
 
 ### Vấn đề phức tạp nhất gặp phải:
-**[Mô tả vấn đề]**
+**Lỗi Invalid Format Specifier & Lỗi Console Unicode Encoding trên Windows**
 
 **Quá trình debug**:
-1. Triệu chứng: ...
-2. Hypothesis: ...
-3. Thử nghiệm: ...
-4. Kết quả: ...
-5. Giải pháp cuối cùng: ...
+1. Triệu chứng: Chạy `python main.py` báo lỗi `ValueError: Invalid format specifier ':.3f}'` và văng lỗi `UnicodeEncodeError` khi in các ký tự emoji đặc biệt.
+2. Hypothesis: Định dạng cắt chuỗi format `fmt[1:-1]` vẫn giữ lại dấu hai chấm `:` dẫn đến sai cú pháp f-string, và terminal Windows dùng codepage mặc định không hỗ trợ ký tự UTF-8.
+3. Thử nghiệm: Thay đổi cách trích xuất specifier sang `fmt.strip("{}").lstrip(":")` để có chuỗi sạch `".3f"`, đồng thời thực hiện reconfigure stdout/stderr của Python sang UTF-8.
+4. Kết quả: Chạy script độc lập kiểm nghiệm và thấy kết quả in ra đúng định dạng dạng bảng so sánh không lỗi.
+5. Giải pháp cuối cùng: Áp dụng chỉnh sửa trực tiếp vào đầu `main.py` và `check_lab.py` để đồng bộ hóa.
 
 ### Điều tôi học được từ bài lab này:
-1. ...
-2. ...
-3. ...
+1. Cách xây dựng và cấu hình rater/LLM-as-a-Judge đánh giá câu trả lời kết hợp nhiều tiêu chí.
+2. Kỹ thuật so sánh Baseline (V1) và Optimized (V2) qua Regression Gate của luồng CI/CD.
+3. Tầm quan trọng của việc handle các ngoại lệ phản hồi từ LLM (null/thiếu keys/cắt ngắn) trong môi trường production.
 
 ---
 
@@ -115,7 +116,7 @@ Position Bias là hiện tượng LLM Judge có xu hướng chọn **response �
 
 | Tiêu chí | Tự chấm | Lý do |
 |----------|:---:|---|
-| Engineering Contribution | X/15 | ... |
-| Technical Depth | X/15 | ... |
-| Problem Solving | X/10 | ... |
-| **Tổng** | **X/40** | |
+| Engineering Contribution | 15/15 | Hoàn thành sửa các bug format string, encoding console, handle lỗi NoneType, đảm bảo pipeline chạy trơn tru. |
+| Technical Depth | 15/15 | Nắm vững lý thuyết RAGAS metrics, MRR, Cohen's Kappa và position bias. |
+| Problem Solving | 10/10 | Tìm ra nguyên nhân và fix triệt để các lỗi phát sinh trong quá trình chạy thực tế của hệ thống. |
+| **Tổng** | **40/40** | |
