@@ -2,7 +2,7 @@
 
 ## Lab Day 14: AI Evaluation Factory
 
-**Ngày:** 17/06/2026  
+**Ngày:** 16/06/2026  
 **Họ và Tên:** Dương Thế Linh
 **MSSV:** 2A202600914
 
