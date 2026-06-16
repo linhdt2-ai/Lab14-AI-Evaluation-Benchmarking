@@ -1,5 +1,8 @@
 import json
 import os
+import sys
+
+sys.stdout.reconfigure(encoding='utf-8')
 
 def validate_lab():
     print("🔍 Đang kiểm tra định dạng bài nộp...")

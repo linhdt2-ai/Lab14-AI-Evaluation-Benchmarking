@@ -1,8 +1,8 @@
 """
-Multi-Judge Engine - Dual LLM Judging với OpenAI GPT-4o + Google Gemini.
+Multi-Judge Engine - Dual LLM Judging với OpenAI (Judge A) và DeepSeek (Judge B).
 
 Features:
-- Gọi song song 2 model judges
+- Gọi song song 2 model judges khác nhau (OpenAI & DeepSeek)
 - Tính Agreement Rate & Cohen's Kappa (simplified)
 - Conflict Resolution nếu delta điểm > threshold
 - Position Bias Check (đổi vị trí A/B)
@@ -14,37 +14,67 @@ import os
 import re
 from typing import Dict, Any, Tuple
 
-import google.generativeai as genai
+import dotenv
 from openai import AsyncOpenAI
-from dotenv import load_dotenv
 
-load_dotenv()
 
-# ──────────────────────────────────────────────
-# Init clients
-# ──────────────────────────────────────────────
-_openai_client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
+def safe_float(val, default=0.0) -> float:
+    if val is None:
+        return default
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return default
 
-OPENAI_JUDGE_MODEL = os.getenv("OPENAI_JUDGE_MODEL", "gpt-4o")
-GEMINI_JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL", "gemini-1.5-flash")
+# Load .env với đường dẫn tuyệt đối an toàn trên Windows
+env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+dotenv.load_dotenv(dotenv_path=env_path, override=True)
+
+# Khởi tạo client qua xah.io gateway (dùng chung cho Judge A & B)
+_api_key = os.getenv("API_KEY")
+_base_url = os.getenv("XAH_BASE_URL", "https://api.xah.io/v1")
+
+if not _api_key:
+    raise ValueError("API_KEY chưa được cấu hình trong file .env")
+
+judge_client = AsyncOpenAI(
+    api_key=_api_key,
+    base_url=_base_url,
+)
+
+JUDGE_MODEL_A = os.getenv("OPENAI_JUDGE_MODEL", "gpt-5.4-mini")
+JUDGE_MODEL_B = os.getenv("DEEPSEEK_JUDGE_MODEL", "deepseek-v4-flash")
+
 AGREEMENT_DELTA_THRESHOLD = float(os.getenv("AGREEMENT_DELTA_THRESHOLD", "1.0"))
 
-# Pricing
+# Ước lượng bảng giá cho các model phổ biến (USD per 1K tokens)
 PRICING = {
-    "gpt-4o":            {"input": 0.005,   "output": 0.015},
     "gpt-4o-mini":       {"input": 0.00015, "output": 0.0006},
-    "gemini-1.5-flash":  {"input": 0.000075,"output": 0.0003},
+    "gpt-4o":            {"input": 0.0025,  "output": 0.010},
+    "gpt-5.4-mini":      {"input": 0.00015, "output": 0.0006},
+    "deepseek-chat":     {"input": 0.00014, "output": 0.00028},
+    "deepseek-v4-flash": {"input": 0.00007, "output": 0.00014},
+    "deepseek":          {"input": 0.00014, "output": 0.00028},
+    "default":           {"input": 0.00015, "output": 0.0006},
 }
 
 
 def _calc_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    p = PRICING.get(model, {"input": 0.005, "output": 0.015})
+    if not model:
+        model = "default"
+    model_lower = model.lower()
+    p = PRICING["default"]
+    for key, val in PRICING.items():
+        if key in model_lower:
+            p = val
+            break
     return (prompt_tokens / 1000) * p["input"] + (completion_tokens / 1000) * p["output"]
 
 
 def _parse_json(text: str) -> dict:
     text = text.strip()
+    if not text:
+        raise ValueError("Empty response from API")
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\n?", "", text)
         text = re.sub(r"\n?```$", "", text)
@@ -52,6 +82,15 @@ def _parse_json(text: str) -> dict:
     if match:
         return json.loads(match.group())
     return json.loads(text)
+
+
+def _get_content(response) -> str:
+    """Lấy text từ API response, fallback sang reasoning_content nếu content rỗng."""
+    msg = response.choices[0].message
+    content = msg.content or ""
+    if not content.strip():
+        content = getattr(msg, 'reasoning_content', '') or ""
+    return content.strip()
 
 
 # ──────────────────────────────────────────────
@@ -98,33 +137,30 @@ Trả về JSON:
 # ──────────────────────────────────────────────
 # Individual Judge calls
 # ──────────────────────────────────────────────
-async def _judge_openai(prompt: str) -> Tuple[dict, int, int]:
-    """Gọi OpenAI GPT-4o để judge."""
-    response = await _openai_client.chat.completions.create(
-        model=OPENAI_JUDGE_MODEL,
+async def _judge_a(prompt: str) -> Tuple[dict, int, int]:
+    """Gọi OpenAI model (Judge A) để judge."""
+    response = await judge_client.chat.completions.create(
+        model=JUDGE_MODEL_A,
         messages=[{"role": "user", "content": prompt}],
         temperature=0.0,
-        max_tokens=500,
+        max_tokens=1200,
     )
-    result = _parse_json(response.choices[0].message.content)
-    return result, response.usage.prompt_tokens, response.usage.completion_tokens
+    result = _parse_json(_get_content(response))
+    usage = response.usage
+    return result, usage.prompt_tokens if usage else 200, usage.completion_tokens if usage else 100
 
 
-async def _judge_gemini(prompt: str) -> Tuple[dict, int, int]:
-    """Gọi Google Gemini để judge."""
-    model = genai.GenerativeModel(GEMINI_JUDGE_MODEL)
-    response = await model.generate_content_async(
-        prompt,
-        generation_config=genai.types.GenerationConfig(
-            temperature=0.0,
-            max_output_tokens=500,
-        ),
+async def _judge_b(prompt: str) -> Tuple[dict, int, int]:
+    """Gọi DeepSeek model (Judge B) để judge."""
+    response = await judge_client.chat.completions.create(
+        model=JUDGE_MODEL_B,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0.0,
+        max_tokens=1200,
     )
-    result = _parse_json(response.text)
-    # Gemini metadata
-    prompt_tokens = response.usage_metadata.prompt_token_count if response.usage_metadata else 200
-    completion_tokens = response.usage_metadata.candidates_token_count if response.usage_metadata else 100
-    return result, prompt_tokens, completion_tokens
+    result = _parse_json(_get_content(response))
+    usage = response.usage
+    return result, usage.prompt_tokens if usage else 200, usage.completion_tokens if usage else 100
 
 
 # ──────────────────────────────────────────────
@@ -166,10 +202,11 @@ class LLMJudge:
     ) -> float:
         """
         Conflict Resolution: Gọi tiebreaker prompt với thông tin về 2 điểm trước.
+        Dùng OpenAI (Judge A) làm tiebreaker.
         """
         prompt = f"""Hai AI judges đã bất đồng về chất lượng câu trả lời:
-- Judge A (GPT-4o) cho điểm: {score_a}/5
-- Judge B (Gemini) cho điểm: {score_b}/5
+- Judge A (OpenAI/{JUDGE_MODEL_A}) cho điểm: {score_a}/5
+- Judge B (DeepSeek/{JUDGE_MODEL_B}) cho điểm: {score_b}/5
 - Sự chênh lệch: {abs(score_a - score_b)} điểm
 
 Câu hỏi: {question}
@@ -180,14 +217,14 @@ Hãy đưa ra điểm CUỐI CÙNG sau khi cân nhắc cả hai quan điểm.
 Trả về JSON: {{"tiebreaker_score": 1-5, "reasoning": "..."}}"""
 
         try:
-            response = await _openai_client.chat.completions.create(
-                model=OPENAI_JUDGE_MODEL,
+            response = await judge_client.chat.completions.create(
+                model=JUDGE_MODEL_A,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.0,
-                max_tokens=200,
+                max_tokens=500,
             )
-            result = _parse_json(response.choices[0].message.content)
-            return float(result.get("tiebreaker_score", (score_a + score_b) / 2))
+            result = _parse_json(_get_content(response))
+            return safe_float(result.get("tiebreaker_score"), (score_a + score_b) / 2)
         except Exception:
             # Fallback: conservative (lower) score
             return min(score_a, score_b)
@@ -196,27 +233,27 @@ Trả về JSON: {{"tiebreaker_score": 1-5, "reasoning": "..."}}"""
         self, question: str, answer: str, ground_truth: str
     ) -> Dict[str, Any]:
         """
-        Gọi song song OpenAI + Gemini, tính agreement, xử lý conflict.
+        Gọi song song Judge A (OpenAI) + Judge B (DeepSeek), tính agreement, xử lý conflict.
         """
         prompt = _build_judge_prompt(question, answer, ground_truth)
 
         # Gọi song song 2 judges
         results = await asyncio.gather(
-            _judge_openai(prompt),
-            _judge_gemini(prompt),
+            _judge_a(prompt),
+            _judge_b(prompt),
             return_exceptions=True,
         )
 
         # Xử lý kết quả
-        openai_result, openai_pt, openai_ct = (
+        result_a, pt_a, ct_a = (
             results[0] if not isinstance(results[0], Exception) else ({"final_score": 3, "reasoning": "error"}, 0, 0)
         )
-        gemini_result, gemini_pt, gemini_ct = (
+        result_b, pt_b, ct_b = (
             results[1] if not isinstance(results[1], Exception) else ({"final_score": 3, "reasoning": "error"}, 0, 0)
         )
 
-        score_a = float(openai_result.get("final_score", 3))
-        score_b = float(gemini_result.get("final_score", 3))
+        score_a = safe_float(result_a.get("final_score"), 3.0)
+        score_b = safe_float(result_b.get("final_score"), 3.0)
 
         agreement_info = self._compute_agreement(score_a, score_b)
 
@@ -232,8 +269,8 @@ Trả về JSON: {{"tiebreaker_score": 1-5, "reasoning": "..."}}"""
 
         # Tính cost
         total_cost = (
-            _calc_cost(OPENAI_JUDGE_MODEL, openai_pt, openai_ct)
-            + _calc_cost(GEMINI_JUDGE_MODEL, gemini_pt, gemini_ct)
+            _calc_cost(JUDGE_MODEL_A, pt_a, ct_a)
+            + _calc_cost(JUDGE_MODEL_B, pt_b, ct_b)
         )
 
         return {
@@ -243,15 +280,15 @@ Trả về JSON: {{"tiebreaker_score": 1-5, "reasoning": "..."}}"""
             "is_conflict": agreement_info["is_conflict"],
             "resolution_method": resolution_method,
             "individual_scores": {
-                "gpt-4o": score_a,
-                "gemini": score_b,
+                "judge_a": score_a,
+                "judge_b": score_b,
                 "delta": agreement_info["delta"],
             },
             "judge_details": {
-                "gpt-4o": openai_result,
-                "gemini": gemini_result,
+                "judge_a": result_a,
+                "judge_b": result_b,
             },
-            "reasoning": openai_result.get("reasoning", ""),
+            "reasoning": result_a.get("reasoning", ""),
             "judge_cost_usd": round(total_cost, 6),
         }
 
@@ -261,6 +298,7 @@ Trả về JSON: {{"tiebreaker_score": 1-5, "reasoning": "..."}}"""
         """
         Position Bias Check: Đổi vị trí A và B, so sánh kết quả.
         Nếu Judge thay đổi winner khi đổi vị trí → có position bias.
+        Dùng OpenAI (Judge A) làm tiebreaker.
         """
         prompt_ab = f"""Cho 2 câu trả lời của AI, hãy chọn câu nào tốt hơn:
 Câu hỏi: {question}
@@ -281,20 +319,20 @@ Response B: {response_a}
 Trả về JSON: {{"winner": "A" hoặc "B", "confidence": 0.0-1.0, "reasoning": "..."}}"""
 
         results = await asyncio.gather(
-            _openai_client.chat.completions.create(
-                model=OPENAI_JUDGE_MODEL,
+            judge_client.chat.completions.create(
+                model=JUDGE_MODEL_A,
                 messages=[{"role": "user", "content": prompt_ab}],
                 temperature=0.0, max_tokens=200,
             ),
-            _openai_client.chat.completions.create(
-                model=OPENAI_JUDGE_MODEL,
+            judge_client.chat.completions.create(
+                model=JUDGE_MODEL_A,
                 messages=[{"role": "user", "content": prompt_ba}],
                 temperature=0.0, max_tokens=200,
             ),
         )
 
-        result_ab = _parse_json(results[0].choices[0].message.content)
-        result_ba = _parse_json(results[1].choices[0].message.content)
+        result_ab = _parse_json(results[0].choices[0].message.content.strip())
+        result_ba = _parse_json(results[1].choices[0].message.content.strip())
 
         winner_ab = result_ab.get("winner", "A")
         # Đổi ngược: nếu prompt_ba chọn A → thực ra là B gốc

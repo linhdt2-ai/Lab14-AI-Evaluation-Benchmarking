@@ -14,6 +14,7 @@ Chạy: python main.py
 import asyncio
 import json
 import os
+import sys
 import time
 from typing import Optional, Tuple, List, Dict
 
@@ -24,6 +25,11 @@ from engine.ragas_eval import RAGASEvaluator
 from engine.llm_judge import LLMJudge
 from engine.retrieval_eval import RetrievalEvaluator
 from agent.main_agent import MainAgent
+
+# Fix encoding cho Windows console (tránh lỗi với emoji và tiếng Việt)
+if sys.platform.startswith("win"):
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
 
 load_dotenv()
 
@@ -55,6 +61,15 @@ def load_dataset() -> Optional[List[Dict]]:
     return dataset
 
 
+def safe_float(val, default=0.0) -> float:
+    if val is None:
+        return default
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return default
+
+
 def compute_summary(results: List[Dict], version: str, elapsed: float) -> Dict:
     """Tổng hợp metrics từ danh sách kết quả."""
     valid = [r for r in results if r["status"] != "error"]
@@ -65,16 +80,16 @@ def compute_summary(results: List[Dict], version: str, elapsed: float) -> Dict:
     passed = sum(1 for r in results if r["status"] == "pass")
 
     # Scores
-    avg_score = sum(r["judge"]["final_score"] for r in valid) / len(valid)
-    avg_faithfulness = sum(r["ragas"].get("faithfulness", 0) for r in valid) / len(valid)
-    avg_relevancy = sum(r["ragas"].get("answer_relevancy", 0) for r in valid) / len(valid)
-    avg_agreement = sum(r["judge"].get("agreement_rate", 0) for r in valid) / len(valid)
-    avg_kappa = sum(r["judge"].get("cohens_kappa", 0) for r in valid) / len(valid)
+    avg_score = sum(safe_float(r["judge"].get("final_score"), 0.0) for r in valid) / len(valid)
+    avg_faithfulness = sum(safe_float(r["ragas"].get("faithfulness"), 0.0) for r in valid) / len(valid)
+    avg_relevancy = sum(safe_float(r["ragas"].get("answer_relevancy"), 0.0) for r in valid) / len(valid)
+    avg_agreement = sum(safe_float(r["judge"].get("agreement_rate"), 0.0) for r in valid) / len(valid)
+    avg_kappa = sum(safe_float(r["judge"].get("cohens_kappa"), 0.0) for r in valid) / len(valid)
 
     # Retrieval (bỏ qua adversarial cases với expected_ids rỗng)
     retrieval_cases = [r for r in valid if r.get("expected_retrieval_ids")]
-    hit_rates = [r["ragas"]["retrieval"]["hit_rate"] for r in retrieval_cases if "retrieval" in r["ragas"]]
-    mrr_scores = [r["ragas"]["retrieval"]["mrr"] for r in retrieval_cases if "retrieval" in r["ragas"]]
+    hit_rates = [safe_float(r["ragas"]["retrieval"]["hit_rate"], 0.0) for r in retrieval_cases if "retrieval" in r["ragas"]]
+    mrr_scores = [safe_float(r["ragas"]["retrieval"]["mrr"], 0.0) for r in retrieval_cases if "retrieval" in r["ragas"]]
     avg_hit_rate = sum(hit_rates) / len(hit_rates) if hit_rates else 0.0
     avg_mrr = sum(mrr_scores) / len(mrr_scores) if mrr_scores else 0.0
 
@@ -237,7 +252,7 @@ async def main():
         v1_val = m1.get(key, 0)
         v2_val = m2.get(key, 0)
         delta = v2_val - v1_val
-        delta_str = f"+{delta:{fmt[1:]}}" if delta >= 0 else fmt.format(delta)
+        delta_str = f"+{delta:{fmt.strip('{}').lstrip(':')}}" if delta >= 0 else fmt.format(delta)
         print(f"  {label:<23} {fmt.format(v1_val):>15} {fmt.format(v2_val):>15} {delta_str:>10}")
 
     print(f"\n{'='*55}")

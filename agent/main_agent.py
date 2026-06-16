@@ -1,8 +1,10 @@
 """
-Main Agent - RAG Agent sử dụng TF-IDF Retrieval + Google Gemini Generation.
+Main Agent - RAG Agent sử dụng TF-IDF Retrieval + Generation.
 
-V1: gemini-1.5-flash với basic system prompt
-V2: gemini-1.5-flash với chain-of-thought system prompt (nâng cao reasoning)
+- Agent V1: xah.io API (gpt-5.4-mini) - Baseline
+- Agent V2: xah.io API (deepseek-v4-flash) - Optimized Chain-of-Thought
+
+API key và models được cấu hình từ file .env.
 """
 
 import asyncio
@@ -11,30 +13,62 @@ import sys
 from typing import List, Dict
 
 import numpy as np
-import google.generativeai as genai
+import dotenv
+from openai import AsyncOpenAI
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
-from dotenv import load_dotenv
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from data.knowledge_base import get_documents_text, get_document_by_id
 
-load_dotenv()
+# Load .env với đường dẫn tuyệt đối an toàn trên Windows
+env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+dotenv.load_dotenv(dotenv_path=env_path, override=True)
 
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
+# ──────────────────────────────────────────────
+# API Clients (dùng chung xah.io gateway)
+# ──────────────────────────────────────────────
 
-GEMINI_AGENT_MODEL = os.getenv("GEMINI_AGENT_MODEL", "gemini-1.5-flash")
+_api_key = os.getenv("API_KEY")
+_base_url = os.getenv("XAH_BASE_URL", "https://api.xah.io/v1")
 
-# Pricing (USD per 1K tokens) - Gemini 1.5 Flash
+if not _api_key:
+    raise ValueError("API_KEY chưa được cấu hình trong file .env")
+
+# V1 model (OpenAI-compatible)
+_openai_model = os.getenv("OPENAI_AGENT_MODEL", "gpt-5.4-mini")
+# V2 model (DeepSeek)
+_deepseek_model = os.getenv("DEEPSEEK_AGENT_MODEL", "deepseek-v4-flash")
+
+# Client duy nhất dùng chung cho cả 2 agent (khác nhau ở model)
+_client = AsyncOpenAI(
+    api_key=_api_key,
+    base_url=_base_url,
+)
+
+# ──────────────────────────────────────────────
+# Bảng giá ước tính (USD per 1K tokens)
+# ──────────────────────────────────────────────
 PRICING = {
-    "gemini-1.5-flash": {"input": 0.000075, "output": 0.0003},
-    "gemini-2.0-flash": {"input": 0.0001,   "output": 0.0004},
-    "gemini-1.5-pro":   {"input": 0.0035,   "output": 0.0105},
+    "gpt-4o-mini":       {"input": 0.00015, "output": 0.0006},
+    "gpt-4o":            {"input": 0.0025,  "output": 0.010},
+    "gpt-5.4-mini":      {"input": 0.00015, "output": 0.0006},
+    "deepseek-chat":     {"input": 0.00014, "output": 0.00028},
+    "deepseek-v4-flash": {"input": 0.00007, "output": 0.00014},
+    "deepseek":          {"input": 0.00014, "output": 0.00028},
+    "default":           {"input": 0.00015, "output": 0.0006},
 }
 
 
 def calculate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    p = PRICING.get(model, PRICING["gemini-1.5-flash"])
+    if not model:
+        model = "default"
+    model_lower = model.lower()
+    p = PRICING["default"]
+    for key, val in PRICING.items():
+        if key in model_lower:
+            p = val
+            break
     return (prompt_tokens / 1000) * p["input"] + (completion_tokens / 1000) * p["output"]
 
 
@@ -73,13 +107,13 @@ class TFIDFRetriever:
 
 
 # ──────────────────────────────────────────────
-# Main Agent (Gemini)
+# Main Agent
 # ──────────────────────────────────────────────
 class MainAgent:
     """
-    RAG Agent: TF-IDF Retrieval + Google Gemini Generation.
-    - version="v1": Basic system prompt (baseline)
-    - version="v2": Chain-of-Thought prompt (optimized)
+    RAG Agent: TF-IDF Retrieval + LLM Generation.
+    - version="v1": OpenAI API (gpt-5.4-mini) - Baseline system prompt
+    - version="v2": DeepSeek API (deepseek-v4-flash) - Chain-of-Thought prompt
     """
 
     SYSTEM_PROMPT_V1 = """Bạn là trợ lý IT Support của công ty.
@@ -104,14 +138,17 @@ Yêu cầu:
     def __init__(self, version: str = "v1"):
         self.version = version
         self.name = f"SupportAgent-{version}"
-        self.model_name = GEMINI_AGENT_MODEL
-        self.model = genai.GenerativeModel(
-            model_name=self.model_name,
-            system_instruction=(
-                self.SYSTEM_PROMPT_V2 if version == "v2" else self.SYSTEM_PROMPT_V1
-            ),
-        )
+        self.client = _client  # cùng endpoint, khác model
+
+        if version == "v2":
+            self.model_name = _deepseek_model
+            self.system_instruction = self.SYSTEM_PROMPT_V2
+        else:
+            self.model_name = _openai_model
+            self.system_instruction = self.SYSTEM_PROMPT_V1
+
         self.retriever = TFIDFRetriever()
+        print(f"[{self.name}] Sử dụng model: {self.model_name} via {_base_url}")
 
     async def query(self, question: str, top_k: int = 3) -> Dict:
         """Thực hiện RAG: Retrieve → Generate."""
@@ -133,20 +170,22 @@ Cau hoi cua nhan vien: {question}
 
 Hay tra loi dua tren cac tai lieu tren."""
 
-        # Step 3: Generation (Gemini)
-        response = await self.model.generate_content_async(
-            user_message,
-            generation_config=genai.types.GenerationConfig(
-                temperature=0.3,
-                max_output_tokens=800,
-            ),
+        # Step 3: Generation
+        response = await self.client.chat.completions.create(
+            model=self.model_name,
+            messages=[
+                {"role": "system", "content": self.system_instruction},
+                {"role": "user", "content": user_message}
+            ],
+            temperature=0.3,
+            max_tokens=800,
         )
 
-        answer = response.text.strip()
+        answer = response.choices[0].message.content.strip()
 
-        # Token counts từ Gemini
-        prompt_tokens = response.usage_metadata.prompt_token_count if response.usage_metadata else 300
-        completion_tokens = response.usage_metadata.candidates_token_count if response.usage_metadata else 150
+        # Token counts từ response metadata
+        prompt_tokens = response.usage.prompt_tokens if response.usage else 300
+        completion_tokens = response.usage.completion_tokens if response.usage else 150
         total_tokens = prompt_tokens + completion_tokens
         cost = calculate_cost(self.model_name, prompt_tokens, completion_tokens)
 
@@ -172,6 +211,7 @@ if __name__ == "__main__":
             agent = MainAgent(version=v)
             resp = await agent.query("Lam the nao de doi mat khau?")
             print(f"\n=== {agent.name} ===")
+            print(f"Model: {agent.model_name}")
             print(f"Answer: {resp['answer'][:200]}...")
             print(f"Retrieved: {resp['retrieved_ids']}")
             print(f"Tokens: {resp['metadata']['tokens_used']} | Cost: ${resp['metadata']['cost_usd']:.5f}")

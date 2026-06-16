@@ -1,6 +1,6 @@
 """
 RAGAS-style Evaluator - Tính Faithfulness và Answer Relevancy.
-Dùng OpenAI GPT-4o để đánh giá chất lượng câu trả lời của Agent.
+Dùng DeepSeek API để đánh giá chất lượng câu trả lời của Agent.
 """
 
 import asyncio
@@ -9,26 +9,75 @@ import os
 import re
 from typing import Dict, List
 
+import dotenv
 from openai import AsyncOpenAI
-from dotenv import load_dotenv
-
-load_dotenv()
-
-client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-JUDGE_MODEL = os.getenv("OPENAI_JUDGE_MODEL", "gpt-4o")
-
-# Pricing cho evaluator
-PRICING = {"gpt-4o": {"input": 0.005, "output": 0.015}}
 
 
-def _calculate_cost(prompt_tokens: int, completion_tokens: int) -> float:
-    p = PRICING.get(JUDGE_MODEL, {"input": 0.005, "output": 0.015})
+def safe_float(val, default=0.0) -> float:
+    if val is None:
+        return default
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return default
+
+# Load .env với đường dẫn tuyệt đối an toàn trên Windows
+env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+dotenv.load_dotenv(dotenv_path=env_path, override=True)
+
+# Khởi tạo client qua xah.io gateway
+_api_key = os.getenv("API_KEY")
+_base_url = os.getenv("XAH_BASE_URL", "https://api.xah.io/v1")
+
+if not _api_key:
+    raise ValueError("API_KEY chưa được cấu hình trong file .env")
+
+client = AsyncOpenAI(
+    api_key=_api_key,
+    base_url=_base_url,
+)
+
+EVAL_MODEL = os.getenv("DEEPSEEK_EVAL_MODEL", "deepseek-v4-flash")
+
+# Ước lượng bảng giá cho các model phổ biến (USD per 1K tokens)
+PRICING = {
+    "gpt-4o-mini":       {"input": 0.00015, "output": 0.0006},
+    "gpt-4o":            {"input": 0.0025,  "output": 0.010},
+    "gpt-5.4-mini":      {"input": 0.00015, "output": 0.0006},
+    "deepseek-chat":     {"input": 0.00014, "output": 0.00028},
+    "deepseek-v4-flash": {"input": 0.00007, "output": 0.00014},
+    "deepseek":          {"input": 0.00014, "output": 0.00028},
+    "default":           {"input": 0.00015, "output": 0.0006},
+}
+
+
+def _calculate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    if not model:
+        model = "default"
+    model_lower = model.lower()
+    p = PRICING["default"]
+    for key, val in PRICING.items():
+        if key in model_lower:
+            p = val
+            break
     return (prompt_tokens / 1000) * p["input"] + (completion_tokens / 1000) * p["output"]
+
+
+def _get_content(response) -> str:
+    """Lấy text từ API response, fallback sang reasoning_content nếu content rỗng."""
+    msg = response.choices[0].message
+    content = msg.content or ""
+    if not content.strip():
+        # DeepSeek thinking model: content có thể rỗng, dùng reasoning_content
+        content = getattr(msg, 'reasoning_content', '') or ""
+    return content.strip()
 
 
 def _parse_json(text: str) -> dict:
     """Parse JSON từ response, xử lý markdown code blocks."""
     text = text.strip()
+    if not text:
+        raise ValueError("Empty response from API")
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\n?", "", text)
         text = re.sub(r"\n?```$", "", text)
@@ -45,6 +94,9 @@ class RAGASEvaluator:
     2. Answer Relevancy: Câu trả lời có liên quan đến câu hỏi không?
     3. Context Relevancy: Context được retrieve có chứa thông tin cần thiết không?
     """
+
+    def __init__(self):
+        pass  # client và model đã khởi tạo ở module level
 
     async def evaluate_faithfulness(
         self, answer: str, contexts: List[str]
@@ -78,16 +130,16 @@ Trả về JSON:
 faithfulness_score = số câu faithful / tổng số câu (0.0 nếu toàn bịa, 1.0 nếu hoàn toàn từ context)"""
 
         response = await client.chat.completions.create(
-            model=JUDGE_MODEL,
+            model=EVAL_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.0,
-            max_tokens=600,
+            max_tokens=1500,
         )
 
         usage = response.usage
-        result = _parse_json(response.choices[0].message.content)
-        result["tokens_used"] = usage.total_tokens
-        result["cost_usd"] = _calculate_cost(usage.prompt_tokens, usage.completion_tokens)
+        result = _parse_json(_get_content(response))
+        result["tokens_used"] = usage.total_tokens if usage else 400
+        result["cost_usd"] = _calculate_cost(EVAL_MODEL, usage.prompt_tokens if usage else 250, usage.completion_tokens if usage else 150)
         return result
 
     async def evaluate_answer_relevancy(
@@ -118,16 +170,16 @@ Trả về JSON:
 }}"""
 
         response = await client.chat.completions.create(
-            model=JUDGE_MODEL,
+            model=EVAL_MODEL,
             messages=[{"role": "user", "content": prompt}],
             temperature=0.0,
-            max_tokens=400,
+            max_tokens=800,
         )
 
         usage = response.usage
-        result = _parse_json(response.choices[0].message.content)
-        result["tokens_used"] = usage.total_tokens
-        result["cost_usd"] = _calculate_cost(usage.prompt_tokens, usage.completion_tokens)
+        result = _parse_json(_get_content(response))
+        result["tokens_used"] = usage.total_tokens if usage else 300
+        result["cost_usd"] = _calculate_cost(EVAL_MODEL, usage.prompt_tokens if usage else 200, usage.completion_tokens if usage else 100)
         return result
 
     async def evaluate_context_relevancy(
@@ -176,15 +228,15 @@ Trả về JSON:
         total_cost = faith.get("cost_usd", 0) + relv.get("cost_usd", 0)
 
         return {
-            "faithfulness": faith.get("faithfulness_score", 0.0),
-            "answer_relevancy": relv.get("relevancy_score", 0.0),
-            "context_relevancy": ctx.get("context_relevancy_score", 0.0),
+            "faithfulness": safe_float(faith.get("faithfulness_score"), 0.0),
+            "answer_relevancy": safe_float(relv.get("relevancy_score"), 0.0),
+            "context_relevancy": safe_float(ctx.get("context_relevancy_score"), 0.0),
             "retrieval": {
-                "hit_rate": 1.0 if ctx["recall"] > 0 else 0.0,
-                "mrr": ctx["recall"],
-                "precision": ctx["precision"],
-                "recall": ctx["recall"],
-                "f1": ctx["f1"],
+                "hit_rate": 1.0 if safe_float(ctx.get("recall")) > 0 else 0.0,
+                "mrr": safe_float(ctx.get("recall"), 0.0),
+                "precision": safe_float(ctx.get("precision"), 0.0),
+                "recall": safe_float(ctx.get("recall"), 0.0),
+                "f1": safe_float(ctx.get("f1"), 0.0),
             },
             "faithfulness_detail": {
                 "hallucinated": faith.get("hallucinated_statements", []),
