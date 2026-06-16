@@ -1,0 +1,49 @@
+{
+  "metadata": {
+    "version": "Agent_V2_Optimized",
+    "total": 58,
+    "timestamp": "2026-06-16 17:23:38",
+    "elapsed_seconds": 808.48,
+    "agent_model": "gpt-5.4"
+  },
+  "metrics": {
+    "avg_score": 4.3433,
+    "hit_rate": 0.8448,
+    "avg_mrr": 0.8161,
+    "agreement_rate": 0.6,
+    "avg_faithfulness": 0.2773,
+    "avg_relevancy": 0.5371,
+    "pass_count": 47,
+    "fail_count": 11,
+    "pass_rate": 0.8103,
+    "conflict_count": 44,
+    "total_tokens": 237281,
+    "estimated_cost_usd": 0.071184
+  },
+  "regression": {
+    "decision": "BLOCK",
+    "delta": -0.2951,
+    "v1_score": 4.6384,
+    "v2_score": 4.3433,
+    "checks": {
+      "score_threshold": true,
+      "hit_rate_threshold": true,
+      "agreement_threshold": true,
+      "no_regression": false
+    },
+    "passed_checks": [
+      "score_threshold",
+      "hit_rate_threshold",
+      "agreement_threshold"
+    ],
+    "failed_checks": [
+      "no_regression"
+    ],
+    "thresholds": {
+      "min_avg_score": 3.5,
+      "min_hit_rate": 0.5,
+      "min_agreement_rate": 0.5,
+      "min_delta": 0.0
+    }
+  }
+}

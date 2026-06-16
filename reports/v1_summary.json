@@ -1,0 +1,23 @@
+{
+  "metadata": {
+    "version": "Agent_V1_Base",
+    "total": 58,
+    "timestamp": "2026-06-16 17:10:09",
+    "elapsed_seconds": 1560.62,
+    "agent_model": "gpt-5.4"
+  },
+  "metrics": {
+    "avg_score": 4.6384,
+    "hit_rate": 0.8448,
+    "avg_mrr": 0.8075,
+    "agreement_rate": 0.5483,
+    "avg_faithfulness": 0.3465,
+    "avg_relevancy": 0.6652,
+    "pass_count": 52,
+    "fail_count": 6,
+    "pass_rate": 0.8966,
+    "conflict_count": 50,
+    "total_tokens": 302719,
+    "estimated_cost_usd": 0.090816
+  }
+}
