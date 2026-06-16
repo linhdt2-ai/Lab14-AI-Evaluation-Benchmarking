@@ -1,5 +1,13 @@
 import json
 import os
+import sys
+
+# Đảm bảo mã hóa UTF-8 cho console của Windows
+try:
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
+except AttributeError:
+    pass
 
 def validate_lab():
     print("🔍 Đang kiểm tra định dạng bài nộp...")
